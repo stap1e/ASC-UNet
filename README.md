@@ -77,7 +77,7 @@ Let `X₀` denote the local crop and `Xₖ` a larger candidate. With shared enco
 
 $$
 F_0=E(X_0),\qquad F_k=E(X_k),\qquad
-\widetilde F_k=\operatorname{Align}(T(F_k)).
+\widetilde{F}_k=\mathrm{Align}(T(F_k)).
 $$
 
 The default gated residual fusion is conceptually
