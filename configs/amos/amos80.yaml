@@ -1,0 +1,25 @@
+# arguments for dataset
+dataset: amos
+spacing: [2.5, 1.254798173904419, 1.254798173904419]
+nclass: 16 
+labelnum: 80 # 50 for 1:16; 80 for 1:10; 160 for 1:5
+crop_size: [64, 128, 128]
+val_patch_size: [64, 160, 160]
+
+# arguments for training
+epochs: 150
+batch_size: 4   # must be even because of the cutmix!
+lr: 0.1
+criterion:
+  name: CELoss
+  kwargs:
+    ignore_index: 255
+conf_thresh: 0.95
+branch_sync_w: 0.99
+
+
+# arguments for model
+model: unet_3d
+backbone: cnn
+baseline: unet
+lock_backbone: False

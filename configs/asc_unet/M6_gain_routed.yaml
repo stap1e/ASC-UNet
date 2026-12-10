@@ -1,0 +1,64 @@
+# ASC-U-Net model variant.  Values are initial experimental settings, not validated optima.
+# M6: gain-routed ASC-U-Net, the core model.  The semantic block may be switched to
+# large_kernel or global_attention (see M4 / M4b for the block parameters).
+name: M6_gain_routed
+model:
+  in_channels: 1
+  feature_channels: [16, 32, 64, 128, 256]
+  norm_type: instance          # instance | group | batch
+  dropout: 0.3                 # bottleneck dropout, as in the original U-Net
+  local_shape: [96, 96, 96]    # (D, H, W) of the local ROI; a default setting, override per dataset
+  context_shapes:              # nested candidates, each contains the local ROI
+    - [128, 128, 128]
+    - [160, 160, 160]
+    - [192, 192, 192]
+  dynamic_shape:
+    enabled: true               # inputs are padded to a multiple of pad_multiple and cropped back
+    pad_multiple: [16, 16, 16]
+  context:
+    enabled: true
+    semantic_mode: identity
+  fusion:
+    mode: gated_residual
+    levels: [4]
+    gate_channels: 1
+    residual_init_std: 0.001    # last layer of the residual: small (0.0 = exact zero) initialisation
+  gain:
+    enabled: true
+    hidden_dim: 128
+    candidate_embedding_dim: 32
+    detach_input: true          # the gain loss does not update the segmentation backbone
+    region_head: false
+  routing:
+    mode: learned_gain
+    cost_mode: relative_voxels  # a cheap proxy, neither FLOPs nor latency
+    cost_weight: 0.0            # no cost penalty; calibrate on the validation set (training.val_cost_weights)
+    minimum_gain: 0.0
+loss:
+  ce_weight: 1.0
+  dice_weight: 1.0
+  local_weight: 1.0             # lambda_local
+  context_weight: 1.0           # lambda_ctx
+  context_only_weight: 0.0      # auxiliary context-only target; 0.0 = exactly L_local + lambda_ctx L_ctx + lambda_gain L_gain
+  gain_weight: 0.1              # lambda_gain
+  region_gain_weight: 0.0       # lambda_region_gain
+  gain_target_weighting: uniform
+  gain_loss_type: smooth_l1
+  gain_huber_beta: 0.1
+training:
+  stage_a_epochs: 25            # local U-Net supervised training
+  stage_b_epochs: 25            # multi-context supervised training
+  stage_c_epochs: 5            # context gain learning, segmentation frozen
+  gain_holdout_cases: 0        # labeled cases reserved for the Stage-C targets (0: the training cases, see training.py)
+  stage_d_epochs: 0             # optional joint stage, off by default
+  batch_size: null              # null -> batch_size of the dataset YAML
+  lr: null                      # null -> lr of the dataset YAML (segmentation stages)
+  gain_lr: 0.001                # gain predictor
+  weight_decay: 0.001
+  amp: true
+  num_contexts_per_step: 1      # candidates per Stage-B step; a cost control, not routing
+  gradient_accumulation_steps: 1
+  iters_per_epoch: 250          # iterations per epoch of every stage; null = one pass over the labeled cases (5 with 20 cases and batch 4)
+  random_flip: false            # consistent flips of the whole volume before nested cropping
+  num_workers: 4
+  val_cost_weights: [0.0, 0.002, 0.005, 0.01, 0.02]   # routing cost weights swept on the validation set

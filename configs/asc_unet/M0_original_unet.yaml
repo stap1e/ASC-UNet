@@ -1,0 +1,44 @@
+# ASC-U-Net model variant.  Values are initial experimental settings, not validated optima.
+# M0: the original fixed-patch fully supervised U-Net (no context, no router, no padding).
+name: M0_original_unet
+model:
+  in_channels: 1
+  feature_channels: [16, 32, 64, 128, 256]
+  norm_type: instance          # instance | group | batch
+  dropout: 0.3                 # bottleneck dropout, as in the original U-Net
+  local_shape: [96, 96, 96]    # (D, H, W) of the local ROI; a default setting, override per dataset
+  dynamic_shape:
+    enabled: false              # fixed patch: inputs must already be multiples of the stride
+  context:
+    enabled: false
+  gain:
+    enabled: false
+  routing:
+    mode: local_only
+loss:
+  ce_weight: 1.0
+  dice_weight: 1.0
+  local_weight: 1.0             # lambda_local
+  context_weight: 1.0           # lambda_ctx
+  context_only_weight: 0.0      # auxiliary context-only target; 0.0 = exactly L_local + lambda_ctx L_ctx + lambda_gain L_gain
+  gain_weight: 0.1              # lambda_gain
+  region_gain_weight: 0.0       # lambda_region_gain
+  gain_target_weighting: uniform
+  gain_loss_type: smooth_l1
+  gain_huber_beta: 0.1
+training:
+  stage_a_epochs: 25           # local U-Net supervised training (the Stage-A budget of M2-M6)
+  stage_b_epochs: 0           # multi-context supervised training
+  stage_c_epochs: 0           # context gain learning, segmentation frozen
+  stage_d_epochs: 0             # optional joint stage, off by default
+  batch_size: null              # null -> batch_size of the dataset YAML
+  lr: null                      # null -> lr of the dataset YAML (segmentation stages)
+  gain_lr: 0.001                # gain predictor
+  weight_decay: 0.001
+  amp: true
+  num_contexts_per_step: 1     # candidates per Stage-B step; a cost control, not routing
+  gradient_accumulation_steps: 1
+  iters_per_epoch: 250          # iterations per epoch of every stage; null = one pass over the labeled cases (5 with 20 cases and batch 4)
+  random_flip: false            # consistent flips of the whole volume before nested cropping
+  num_workers: 4
+  val_cost_weights: [0.0, 0.002, 0.005, 0.01, 0.02]   # routing cost weights swept on the validation set
