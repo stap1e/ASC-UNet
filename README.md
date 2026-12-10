@@ -11,7 +11,7 @@ Variable-size volumetric inputs · Shared U-Net backbone · Context-aware semant
 ![Task](https://img.shields.io/badge/Task-3D%20Segmentation-397D78)
 ![Status](https://img.shields.io/badge/Status-Research%20prototype-D69E35)
 
-[Overview](#overview) · [Architecture](#architecture) · [Quick start](#quick-start) · [Training](#training-on-medical-images) · [Experiments](#experimental-roadmap) · [Limitations](#limitations)
+[Overview](#overview) · [Architecture](#architecture) · [Quick start](#quick-start) · [Training](#training-on-medical-images) · [Experiments](#experimental-roadmap) · [Development evidence](#reported-development-evidence) · [Limitations](#limitations)
 
 </div>
 
@@ -30,6 +30,20 @@ The project separates three questions that should not be conflated:
 | Does additional visual context improve segmentation? | Local U-Net vs. larger-input U-Net vs. fixed-context ASC |
 | Can multi-context supervision improve local representations? | Matched local training vs. context training, both evaluated locally |
 | Can the model decide when extra computation is worthwhile? | Fixed, random, entropy and learned policies at matched budgets |
+
+### Visual guide
+
+| Figure | What it shows | Evidence type |
+| :--- | :--- | :--- |
+| [Architecture and routing](#architecture) | Shared local/context pathways and conditional execution | Implemented design |
+| [Field of view and compute](#field-of-view-and-compute) | Input size, token count and context acquisition cost | Calculated from configuration |
+| [Training budget](#1-establish-a-trustworthy-baseline) | Iterations and approximate GPU hours | Report-based estimate |
+| [Learning dynamics](#training-dynamics-to-measure) | How to separate memorization, generalization and context benefit | Schematic; no measured Dice |
+| [Routing efficiency](#4-evaluate-adaptive-compute) | Utility and matched-budget evaluation | Analytical illustration |
+| [Development results](#reported-development-evidence) | Synthetic success counts and GPU memory | Reported observations |
+
+All diagrams and charts are embedded using Mermaid; no image assets or external chart services are required. Numerical tables and text summaries provide fallbacks for Markdown renderers without XY-chart support.
+
 
 ## Architecture
 
@@ -211,6 +225,62 @@ The FLARE20 preset uses approximately `(2.5, 1.255, 1.255)` mm spacing. A non-cu
 
 Nominal FOV includes any padding; valid anatomical coverage may be smaller. The default cubic context settings are not recommended for thin FLARE volumes. For initial mechanism experiments, use a single medium candidate (`96 192 192`), which has an exact center offset of `(16,32,32)` relative to the local patch and aligns naturally with stride 16.
 
+### Field of view and compute
+
+**Figure 1 · Nominal input voxel count (calculated, not measured runtime).**
+
+```mermaid
+xychart-beta
+    title "Input size relative to local ROI"
+    x-axis [Local, Small, Medium, Large]
+    y-axis "Relative voxel count" 0 --> 6
+    bar [1, 1.953, 3.375, 5.359]
+```
+
+The larger candidates use 1.95×, 3.38× and 5.36× as many input voxels as the local patch. With stride 16, the bottleneck grid and number of spatial tokens also grow:
+
+| Input | Bottleneck grid | Tokens | Full self-attention token pairs | Local-to-context token pairs |
+| :--- | :--- | ---: | ---: | ---: |
+| Local | 4 × 8 × 8 | 256 | 65,536 | 65,536 |
+| Small | 5 × 10 × 10 | 500 | 250,000 | 128,000 |
+| Medium | 6 × 12 × 12 | 864 | 746,496 | 221,184 |
+| Large | 7 × 14 × 14 | 1,372 | 1,882,384 | 351,232 |
+
+**Figure 2 · Attention interaction scaling (analytical).** The two curves compare self-attention over the entire context with cross-attention from 256 local queries. Units are thousands of token pairs. At each context size, the higher curve is self-attention and the lower curve is cross-attention (the curves coincide at Local).
+
+```mermaid
+xychart-beta
+    title "Attention interaction scaling"
+    x-axis [Local, Small, Medium, Large]
+    y-axis "Token pairs (thousands)" 0 --> 2000
+    line [65.536, 250, 746.496, 1882.384]
+    line [65.536, 128, 221.184, 351.232]
+```
+
+This is a comparison of interaction counts, not total model FLOPs, peak memory or GPU latency. The cross-attention curve describes a proposed comparison; it is not the default V1 model.
+
+**Figure 3 · Context acquisition cost proxy (analytical).** For the medium context, the normalized input-voxel workload is `1 + 3.375 r`, where `r` is the fraction of local windows that invoke the context encoder. A 2× downsampled context in each spatial axis has `3.375 / 8` times the local input voxels before stride padding.
+
+```mermaid
+xychart-beta
+    title "Context invocation rate vs. voxel workload"
+    x-axis "Context invocation rate (%)" [0, 25, 50, 75, 100]
+    y-axis "Relative input voxels" 0 --> 5
+    line [1, 1.844, 2.688, 3.531, 4.375]
+    line [1, 1.105, 1.211, 1.316, 1.422]
+```
+
+| Invocation rate | Native medium context | 2× downsampled medium context |
+| ---: | ---: | ---: |
+| 0% | 1.000× | 1.000× |
+| 25% | 1.844× | 1.105× |
+| 50% | 2.688× | 1.211× |
+| 75% | 3.531× | 1.316× |
+| 100% | 4.375× | 1.422× |
+
+The upper curve is native-resolution context and the lower curve is downsampled context. These workload estimates exclude padding, the second decoder pass, attention, transfers, caching and router overhead. They are not speedup claims; the low-resolution candidate must be trained and evaluated before claiming an accuracy–cost benefit.
+
+
 ### Train a baseline
 
 Replace `/path/to/dataset` with the real dataset directory. All commands are run from the repository root. Use `--device cpu` only for short debugging runs.
@@ -300,6 +370,40 @@ flowchart TD
 
 Run a long local U-Net training trajectory with checkpoints at 6,250, 18,750 and 37,500 iterations. Compare AdamW learning rates of 0.1, 0.01 and 0.001 in a short preliminary experiment. If using independent short runs, match their learning-rate schedules rather than equating intermediate long-run checkpoints with fully scheduled short runs.
 
+**Figure 4 · Baseline training budget (calculated).**
+
+```mermaid
+xychart-beta
+    title "Local training iterations"
+    x-axis ["A:25", "A:75", "A:150"]
+    y-axis "Iterations (thousands)" 0 --> 40
+    bar [6.25, 18.75, 37.5]
+```
+
+| Schedule | Iterations | Estimated pure training GPU-hours |
+| :--- | ---: | ---: |
+| A:25 | 6,250 | 1.39–1.65 |
+| A:75 | 18,750 | 4.17–4.95 |
+| A:150 | 37,500 | 8.33–9.90 |
+
+Estimated using the previously reported 0.8–0.95 seconds per iteration on an RTX 4090. This is not a benchmark of each variant; validation and checkpoint overhead are excluded.
+
+### Training dynamics to measure
+
+**Figure 5 · Learning dynamics (schematic only).** The two example curves represent a possible training-fit trajectory (upper) and a held-out performance trajectory (lower). Values are invented normalized indices solely to illustrate a diagnostic plot; they are **not Dice scores or experimental observations**.
+
+```mermaid
+xychart-beta
+    title "Illustration: training fit vs. generalization"
+    x-axis "Checkpoint (k iterations; categorical)" ["1", "3", "6.25", "12.5", "18.75", "25", "37.5"]
+    y-axis "Illustrative index" 0 --> 1
+    line [0.35, 0.60, 0.78, 0.88, 0.94, 0.97, 0.99]
+    line [0.25, 0.43, 0.58, 0.69, 0.73, 0.74, 0.73]
+```
+
+The actual experiment must plot measured train/validation Dice, loss, per-organ scores and held-out context gain at the same checkpoints. A growing fit–generalization gap is a hypothesis to investigate, not an expected result to enforce.
+
+
 ### 2. Isolate the value of context
 
 | Experiment | Training observation | Evaluation observation | Question |
@@ -323,6 +427,26 @@ D_{\mathrm{ASC,context}}-D_{\mathrm{baseline}}
 $$
 
 The first term is not by itself proof of improved representations; matched training controls are required.
+
+**Figure 6 · Separating training and inference mechanisms (experimental design).**
+
+```mermaid
+flowchart LR
+    L[Local-only training] --> B[Local evaluation]
+    M[Multi-context training] --> T[Local evaluation]
+    M --> I[Context evaluation]
+    B --> X[Training-associated difference]
+    T --> X
+    T --> Y[Inference-associated difference]
+    I --> Y
+    classDef input fill:#e7f2f8,stroke:#5688a5,color:#183649
+    classDef output fill:#e2f1e9,stroke:#4e9377,color:#183e30
+    class L,M input
+    class X,Y output
+```
+
+All three endpoints use the same evaluation ROI, patient split and full-volume aggregation. The multi-context endpoints use one checkpoint with and without context at inference.
+
 
 ### 3. Test semantic transmission
 
@@ -362,6 +486,34 @@ First establish candidate gain heterogeneity and oracle headroom on held-out pat
 Report full-volume Dice against actual context invocation count, measured latency and memory. A CE-gain oracle is an upper bound for its own additive objective under the specified budget, not necessarily a Dice upper bound. Random routing is a baseline, not a guaranteed lower bound.
 
 The theoretically optimal local-only gain predictor under squared error estimates the conditional mean `E[G | X₀]`, not the exact realized gain of an unseen context. This motivates comparing mean regression, robust regression and direct utility learning, and adding low-cost preview information only if supported by experiments.
+
+**Figure 7 · Routing utility (worked mathematical example).** Consider an illustrative candidate with predicted gain `0.06` and normalized incremental cost `3`. The free action has utility zero. As the cost penalty increases, the candidate is rejected once its utility becomes non-positive. These are example inputs to the decision rule, not fitted parameters or observed gains.
+
+```mermaid
+xychart-beta
+    title "Cost penalty and context utility"
+    x-axis "Cost penalty" ["0", "0.005", "0.01", "0.015", "0.02", "0.025", "0.03"]
+    y-axis "Utility" -0.04 --> 0.08
+    line [0.06, 0.045, 0.03, 0.015, 0, -0.015, -0.03]
+    line [0, 0, 0, 0, 0, 0, 0]
+```
+
+The sloped line is context utility; the horizontal line is local-only utility. The crossover is at `lambda = 0.02`, where the lower-cost local action wins a tie.
+
+**Figure 8 · Accuracy–compute reporting format (schematic only).** The curves below are invented normalized performance indices, not measured Dice, latency or claims of method ranking. They illustrate why all policies must be compared at the same budget rather than at an arbitrary threshold.
+
+```mermaid
+xychart-beta
+    title "Illustration: budget-matched policy comparison"
+    x-axis "Relative compute budget" ["1.0", "1.5", "2.0", "2.5", "3.0"]
+    y-axis "Illustrative performance index" 0 --> 1
+    line [0.45, 0.66, 0.78, 0.84, 0.88]
+    line [0.45, 0.58, 0.69, 0.75, 0.81]
+    line [0.45, 0.49, 0.55, 0.62, 0.68]
+```
+
+The example shows high-, medium- and low-performing hypothetical policies. In a real figure, replace these curves with measured local, fixed, random, entropy, learned and oracle policy points; show uncertainty across patients and seeds. A GT-based CE oracle must not be assumed to dominate every policy on Dice.
+
 
 ## Optional research extension
 
@@ -433,9 +585,47 @@ The following observations come from earlier development runs and source documen
 | End-to-end synthetic gain predictor | Failed to reliably distinguish context-dependent and self-sufficient ROIs |
 | Formal medical segmentation gain | Not established |
 
-The sphere result may be confounded by whether the marker was actually visible in the sampled context. The current gain predictor also suffers from near-zero in-sample gains and sparse or skewed gains on held-out cases. These failures motivate the roadmap above rather than establish a positive performance claim. No fabricated Dice scores or hypothetical performance curves are reported here.
+### Development results at a glance
 
-The companion extension passed syntax checks and three focused CPU tests in its development environment; full integration and real-data GPU tests were not completed when it was packaged.
+**Figure 9 · Synthetic context transmission (reported development results).** The sample sizes differ and are small; these are descriptive observations, not significance tests or comparable benchmark scores. The original observations are recorded in [`synthetic.py`](models/asc_unet/synthetic.py).
+
+```mermaid
+xychart-beta
+    title "Runs learning useful cue transmission"
+    x-axis ["Nearby slab (n=16)", "Distant sphere (n=4)"]
+    y-axis "Successful runs (%)" 0 --> 100
+    bar [56.25, 0]
+```
+
+| Synthetic cue | Successful / total | Observed success rate |
+| :--- | ---: | ---: |
+| Nearby slab | 9 / 16 | 56.25% |
+| Distant sphere | 0 / 4 | 0% |
+
+The sphere experiment may be confounded by cue visibility in the actual context crop. These results motivate the semantic-transmission experiments rather than establish a general failure rate.
+
+**Figure 10 · GPU memory in one FLARE smoke run (reported).** The 24 GB line is the nominal RTX 4090 capacity, not a measured allocation limit.
+
+```mermaid
+xychart-beta
+    title "Peak GPU memory in reported FLARE smoke run"
+    x-axis [Training, Validation]
+    y-axis "Reported memory (GB)" 0 --> 25
+    bar [17.8, 21.1]
+    line [24, 24]
+```
+
+| Phase | Reported peak | Nominal device capacity |
+| :--- | ---: | ---: |
+| Training | 17.8 GB | 24 GB |
+| Validation | 21.1 GB | 24 GB |
+
+The validation path can retain several candidate probability maps. Streaming accumulation and smaller validation chunks should be evaluated separately. These memory values are from one previously reported run and have not been reproduced in the standalone checkout.
+
+
+The sphere result may be confounded by whether the marker was actually visible in the sampled context. The current gain predictor also suffers from near-zero in-sample gains and sparse or skewed gains on held-out cases. These failures motivate the roadmap above rather than establish a positive performance claim. No fabricated Dice scores are reported as results. The explicitly labeled schematic plots in the experimental roadmap are illustrative only.
+
+The companion extension passed syntax checks and three focused CPU tests in its development environment; full integration and real-data GPU tests were not completed when it was packaged. For chart rendering syntax, see the [Mermaid XY chart documentation](https://mermaid.js.org/syntax/xyChart.html).
 
 ## Repository layout
 
